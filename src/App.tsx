@@ -328,6 +328,36 @@ export default function App() {
     if (files.length) setBatchFiles(files);
   };
 
+  const tabsEl = useRef<HTMLDivElement>(null);
+  const [tabOverflow, setTabOverflow] = useState({ left: false, right: false });
+  const updateTabOverflow = useCallback(() => {
+    const el = tabsEl.current;
+    if (!el) return;
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setTabOverflow((o) => (o.left === left && o.right === right ? o : { left, right }));
+  }, []);
+  useEffect(() => {
+    const el = tabsEl.current;
+    if (!el) return;
+    const ro = new ResizeObserver(updateTabOverflow);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [updateTabOverflow]);
+  useEffect(() => {
+    updateTabOverflow();
+    const el = tabsEl.current?.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(String(activeId ?? ""))}"]`);
+    el?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeId, tabs.length, updateTabOverflow]);
+  const scrollTabs = (dir: 1 | -1) => {
+    const el = tabsEl.current;
+    if (el) el.scrollBy({ left: dir * Math.max(200, el.clientWidth * 0.7), behavior: "smooth" });
+  };
+  const onTabsWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const el = tabsEl.current;
+    if (el && Math.abs(e.deltaY) > Math.abs(e.deltaX)) el.scrollLeft += e.deltaY;
+  };
+
   const cycleTheme = () => setTheme((th) => (th === "system" ? "dark" : th === "dark" ? "light" : "system"));
   const docTabs = tabs.filter((x): x is Extract<Tab, { kind: "document" }> => x.kind === "document");
   const hasKey = !!settings?.apiKeySource;
@@ -335,10 +365,16 @@ export default function App() {
   return (
     <div className="app">
       <div className="tabbar">
-        <div className="tabs">
+        {tabOverflow.left && (
+          <button className="icon-btn tab-scroll" title={t("tabs.scrollLeft")} onClick={() => scrollTabs(-1)}>
+            ‹
+          </button>
+        )}
+        <div className="tabs" ref={tabsEl} onScroll={updateTabOverflow} onWheel={onTabsWheel}>
           {tabs.map((tab) => (
             <div
               key={tab.id}
+              data-tab-id={tab.id}
               className={`tab ${tab.id === activeId ? "active" : ""} ${tab.kind === "workspace" ? "ws-tab" : ""}`}
               onClick={() => setActiveId(tab.id)}
               onAuxClick={(e) => e.button === 1 && closeTab(tab.id)}
@@ -360,10 +396,15 @@ export default function App() {
               </button>
             </div>
           ))}
-          <button className="icon-btn" title={t("tabs.new")} onClick={pickFiles}>
-            ＋
-          </button>
         </div>
+        {tabOverflow.right && (
+          <button className="icon-btn tab-scroll" title={t("tabs.scrollRight")} onClick={() => scrollTabs(1)}>
+            ›
+          </button>
+        )}
+        <button className="icon-btn" title={t("tabs.new")} onClick={pickFiles}>
+          ＋
+        </button>
         <CardSession
           openPaths={() => tabsRef.current.flatMap((x) => (x.kind === "document" ? [x.info.path] : []))}
           hasUnsaved={() => Object.values(dirtyRef.current).some(Boolean)}

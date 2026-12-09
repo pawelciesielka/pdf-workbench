@@ -175,10 +175,23 @@ textarea:focus {
   align-items: flex-end;
   gap: 2px;
   flex: 1;
+  min-width: 0;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
 }
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+.tabbar > .icon-btn {
+  flex-shrink: 0;
+}
+.tab-scroll {
+  font-size: 16px;
+  padding: 0 6px;
+}
 .tab {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 6px;

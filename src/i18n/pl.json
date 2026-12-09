@@ -10,6 +10,8 @@
   "drop.here": "Upuść PDF, aby otworzyć",
   "tabs.close": "Zamknij kartę",
   "tabs.new": "Otwórz plik (Ctrl+O)",
+  "tabs.scrollLeft": "Przewiń karty w lewo",
+  "tabs.scrollRight": "Przewiń karty w prawo",
   "toolbar.thumbnails": "Miniatury stron",
   "toolbar.zoomIn": "Powiększ (Ctrl +)",
   "toolbar.zoomOut": "Pomniejsz (Ctrl −)",
