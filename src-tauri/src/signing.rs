@@ -717,6 +717,18 @@ pub struct Visible {
     pub rect: [f32; 4],
     /// Wiersze tekstu; drugi wiersz (nazwisko) pogrubiony.
     pub lines: Vec<String>,
+    /// Wizualizacja z kodem QR zamiast ramki z wierszami tekstu.
+    #[serde(default)]
+    pub stamp: Option<Stamp>,
+}
+
+/// Wizualizacja podpisu z kodem QR: po lewej kod ze skrótem SHA-256 podpisywanego dokumentu
+/// i inicjałami podpisującego w środku, po prawej nagłówek, imię i nazwisko oraz data.
+#[derive(Deserialize, Clone)]
+pub struct Stamp {
+    pub label: String,
+    pub name: String,
+    pub date: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -942,6 +954,142 @@ fn appearance(v: &Visible, f1: ObjectId, f2: ObjectId, ids: [ObjectId; 7]) -> Ve
     ]
 }
 
+/// Szerokości znaków ASCII 32–126 czcionki Times-Roman (w tysięcznych rozmiaru).
+const TIMES_WIDTHS: [u16; 95] = [
+    250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564, 250, 333, 250, 278, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 278, 278, 564, 564, 564, 444,
+    921, 722, 667, 667, 722, 611, 556, 722, 722, 333, 389, 722, 611, 889, 722, 722, 556, 722, 667, 556, 611, 722, 722, 944, 722, 722, 611, 333, 278, 333, 469, 500,
+    333, 444, 500, 444, 500, 444, 333, 500, 500, 278, 278, 500, 278, 778, 500, 500, 500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541,
+];
+/// Szerokości wielkich liter A–Z czcionki Times-Italic.
+const TIMES_ITALIC_CAPS: [u16; 26] = [611, 611, 667, 722, 611, 611, 722, 722, 333, 444, 667, 556, 833, 667, 722, 611, 722, 611, 500, 556, 722, 611, 833, 611, 556, 556];
+
+/// Litera bez polskiego znaku diakrytycznego (do szerokości — polskie litery mają szerokość podstawowych).
+fn base_letter(ch: char) -> char {
+    const FROM: &str = "ĄąĆćĘęŁłŃńÓóŚśŹźŻż";
+    const TO: &str = "AaCcEeLlNnOoSsZzZz";
+    FROM.chars().position(|c| c == ch).and_then(|i| TO.chars().nth(i)).unwrap_or(ch)
+}
+
+/// Szerokość tekstu w Times-Roman jako wielokrotność rozmiaru czcionki.
+fn times_width(s: &str) -> f32 {
+    s.chars().map(|c| TIMES_WIDTHS.get((base_letter(c) as usize).wrapping_sub(32)).copied().unwrap_or(500) as f32 / 1000.0).sum()
+}
+
+/// Inicjały: pierwsze litery pierwszego i ostatniego słowa.
+fn initials(name: &str) -> String {
+    let mut first = name.split_whitespace().filter_map(|w| w.chars().find(|c| c.is_alphabetic()));
+    let a = first.next();
+    let b = first.last();
+    a.into_iter().chain(b).flat_map(char::to_uppercase).collect()
+}
+
+/// Treść kodu QR: skrót SHA-256 pliku w stanie sprzed podpisu (wielkie litery — tryb alfanumeryczny).
+fn qr_text(bytes: &[u8]) -> String {
+    format!("SHA-256:{}", hex::encode_upper(Sha256::digest(bytes)))
+}
+
+const STAMP_COLOR: &str = "0.07 0.15 0.31";
+
+/// Wygląd podpisu z kodem QR (warstwy n0 i n2 — bez ikony i tekstu stanu Readera, żeby nie zasłaniały kodu).
+/// `fonts`: [Helvetica, Times-Roman, Courier, Times-Italic], `ids`: [wygląd /N, FRM, n0, n2].
+fn stamp_appearance(v: &Visible, st: &Stamp, qr_data: &str, fonts: [ObjectId; 4], ids: [ObjectId; 4]) -> Res<Vec<(ObjectId, Vec<u8>)>> {
+    let [ap, frm, n0, n2] = ids;
+    let w = (v.rect[2] - v.rect[0]).abs().max(10.0);
+    let h = (v.rect[3] - v.rect[1]).abs().max(10.0);
+    // Blok o proporcjach ok. 3,2:1, wyśrodkowany w pionie; kod QR to kwadrat po lewej.
+    let ch = h.min(w / 3.2);
+    let pad = ch * 0.12;
+    let q = ch - 2.0 * pad;
+    let (qx, qy) = (pad, (h - q) / 2.0);
+    let n = |f: f32| fmt_num(f);
+
+    let code = qrcode::QrCode::with_error_correction_level(qr_data.as_bytes(), qrcode::EcLevel::H).map_err(|e| format!("Nie można utworzyć kodu QR: {e}"))?;
+    let count = code.width();
+    let colors = code.to_colors();
+    // Białe tło z marginesem jednego modułu z każdej strony.
+    let m = q / (count as f32 + 2.0);
+    let mut s = format!("q 1 g {} {} {} {} re f
+{STAMP_COLOR} rg
+", n(qx), n(qy), n(q), n(q));
+    // Ciemne moduły jako poziome pasy, minimalnie powiększone, żeby nie było szczelin między wierszami.
+    let over = m * 0.04;
+    for row in 0..count {
+        let mut col = 0;
+        while col < count {
+            if colors[row * count + col] != qrcode::Color::Dark {
+                col += 1;
+                continue;
+            }
+            let start = col;
+            while col < count && colors[row * count + col] == qrcode::Color::Dark {
+                col += 1;
+            }
+            let x = qx + m * (start as f32 + 1.0) - over;
+            let y = qy + q - m * (row as f32 + 2.0) - over;
+            s.push_str(&format!("{} {} {} {} re
+", n(x), n(y), n(m * (col - start) as f32 + 2.0 * over), n(m + 2.0 * over)));
+        }
+    }
+    s.push_str("f
+");
+    // Białe koło z inicjałami na środku kodu (korekcja błędów H odtwarza zasłonięte moduły).
+    let (cx, cy, r) = (qx + q / 2.0, qy + q / 2.0, q * 0.115);
+    let k = r * 0.5523;
+    s.push_str(&format!(
+        "1 g {} {} m {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c f Q
+",
+        n(cx + r), n(cy),
+        n(cx + r), n(cy + k), n(cx + k), n(cy + r), n(cx), n(cy + r),
+        n(cx - k), n(cy + r), n(cx - r), n(cy + k), n(cx - r), n(cy),
+        n(cx - r), n(cy - k), n(cx - k), n(cy - r), n(cx), n(cy - r),
+        n(cx + k), n(cy - r), n(cx + r), n(cy - k), n(cx + r), n(cy),
+    ));
+    s.push_str(&format!("BT {STAMP_COLOR} rg
+"));
+    let ini = initials(&st.name);
+    if !ini.is_empty() {
+        let iw: f32 = ini.chars().map(|c| TIMES_ITALIC_CAPS.get((base_letter(c) as usize).wrapping_sub(65)).copied().unwrap_or(667) as f32 / 1000.0).sum();
+        let size = (r * 1.05).min(r * 1.6 / iw);
+        s.push_str(&format!("/F4 {} Tf 1 0 0 1 {} {} Tm ", n(size), n(cx - iw * size / 2.0), n(cy - size * 0.33)));
+        s.push_str(&String::from_utf8_lossy(&encode_line(&ini)));
+        s.push_str(" Tj
+");
+    }
+
+    // Tekst po prawej: nagłówek rozstrzelony, imię i nazwisko, data — pomniejszony, gdy się nie mieści.
+    let tx = qx + q + q * 0.24;
+    let avail = (w - tx - pad).max(1.0);
+    let (label_size, name_size, date_size) = (q * 0.11, q * 0.46, q * 0.15);
+    let spacing = 0.2;
+    let widths = [
+        st.label.chars().count() as f32 * (0.68 + spacing) * label_size,
+        times_width(&st.name) * name_size,
+        st.date.chars().count() as f32 * 0.6 * date_size,
+    ];
+    let scale = (avail / widths.iter().cloned().fold(1.0, f32::max)).min(1.0);
+    let base = |rel: f32| qy + q * (0.5 + (rel - 0.5) * scale);
+    let rows = [("F1", label_size, 0.84, spacing, &st.label), ("F2", name_size, 0.37, 0.0, &st.name), ("F3", date_size, 0.105, 0.0, &st.date)];
+    for (font, size, rel, tc, text) in rows {
+        let size = size * scale;
+        s.push_str(&format!("/{font} {} Tf {} Tc 1 0 0 1 {} {} Tm ", n(size), n(tc * size), n(tx), n(base(rel))));
+        s.push_str(&String::from_utf8_lossy(&encode_line(text)));
+        s.push_str(" Tj
+");
+    }
+    s.push_str("ET");
+
+    let font_res: String = fonts.iter().enumerate().map(|(i, f)| format!(" /F{} {} {} R", i + 1, f.0, f.1)).collect();
+    Ok(vec![
+        (ap, form_xobject(w, h, &format!("/XObject << /FRM {} {} R >>", frm.0, frm.1), b"q 1 0 0 1 0 0 cm /FRM Do Q")),
+        (
+            frm,
+            form_xobject(w, h, &format!("/XObject << /n0 {} {} R /n2 {} {} R >>", n0.0, n0.1, n2.0, n2.1), b"q 1 0 0 1 0 0 cm /n0 Do Q\nq 1 0 0 1 0 0 cm /n2 Do Q"),
+        ),
+        (n0, form_xobject(100.0, 100.0, "", b"% DSBlank")),
+        (n2, form_xobject(w, h, &format!("/Font <<{font_res} >>"), s.as_bytes())),
+    ])
+}
+
 fn last_startxref(bytes: &[u8]) -> Option<usize> {
     let p = rfind(bytes, b"startxref")? + 9;
     let rest = &bytes[p..bytes.len().min(p + 40)];
@@ -1029,7 +1177,18 @@ impl<'a> Update<'a> {
         widget.set("P", Object::Reference(page_id));
         let rect = visible.map(|v| v.rect).unwrap_or([0.0; 4]);
         widget.set("Rect", Object::Array(rect.iter().map(|v| Object::Real(*v)).collect()));
-        if let Some(v) = visible {
+        if let Some((v, st)) = visible.and_then(|v| v.stamp.as_ref().map(|st| (v, st))) {
+            let fonts: [ObjectId; 4] = std::array::from_fn(|_| self.alloc());
+            let ids: [ObjectId; 4] = std::array::from_fn(|_| self.alloc());
+            for (id, base) in fonts.iter().zip(["Helvetica", "Times-Roman", "Courier", "Times-Italic"]) {
+                self.put(*id, font_dict(base));
+            }
+            let objs = stamp_appearance(v, st, &qr_text(self.bytes), fonts, ids)?;
+            self.objs.extend(objs);
+            let mut apd = Dictionary::new();
+            apd.set("N", Object::Reference(ids[0]));
+            widget.set("AP", Object::Dictionary(apd));
+        } else if let Some(v) = visible {
             let (f1, f2) = (self.alloc(), self.alloc());
             let ids: [ObjectId; 7] = std::array::from_fn(|_| self.alloc());
             self.put(f1, font_dict("Helvetica"));
@@ -1295,6 +1454,9 @@ pub struct BatchOptions {
     pub sign: SignOptions,
     /// Wiersze widocznego podpisu; brak — podpis niewidoczny.
     pub visible_lines: Option<Vec<String>>,
+    /// Wizualizacja z kodem QR (zamiast wierszy tekstu), gdy podpis jest widoczny.
+    #[serde(default)]
+    pub visible_stamp: Option<Stamp>,
     /// Miejsce widocznego podpisu dla kolejnych plików (jak `paths`); brak — prawy dolny róg
     /// ostatniej strony. Strona dalej niż koniec dokumentu oznacza ostatnią.
     #[serde(default)]
@@ -1417,7 +1579,7 @@ fn sign_files_with(o: &BatchOptions, cert: &Cert, key: &Key, chain: &[Vec<u8>], 
                         (last, [mb[2] - 36.0 - w, mb[1] + 36.0, mb[2] - 36.0, mb[1] + 36.0 + h])
                     }
                 };
-                opts.visible = Some(Visible { page, rect, lines: lines.clone() });
+                opts.visible = Some(Visible { page, rect, lines: lines.clone(), stamp: o.visible_stamp.clone() });
             }
             let (out, report) = sign_full(&bytes, &opts, cert, key, chain)?;
             let target = signed_target(path, o.overwrite, o.signed_dir.as_deref());
@@ -1499,6 +1661,7 @@ mod tests {
                 page,
                 rect: [330.0, 40.0, 560.0, 100.0],
                 lines: vec!["Podpisany elektronicznie przez:".into(), "Paweł Żółćtest".into(), "Data: 2026-11-06 12:00:00 +01:00".into()],
+                stamp: None,
             }),
         }
     }
@@ -1544,6 +1707,38 @@ mod tests {
                 let lt = find(&signed[pdf.len()..], b"/Contents <").unwrap() + pdf.len() + 10;
                 let raw = decode_hex(&signed[lt + 1..lt + 1 + CONTENTS_BYTES * 2]);
                 std::fs::write(format!("{dir}/{stem}.p7s"), &raw[..der_len(&raw).unwrap()]).unwrap();
+            }
+        }
+    }
+
+    /// Wizualizacja z kodem QR: skrót pliku sprzed podpisu w kodzie, inicjały w środku.
+    #[test]
+    fn stamp_with_qr() {
+        let (cert, key) = ephemeral();
+        let pdf = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../samples/umowa-testowa.pdf")).unwrap();
+        assert_eq!(initials("Paweł Żółćtest"), "PŻ");
+        assert_eq!(initials("Jan Maria Kowalski-Nowak"), "JK");
+        assert_eq!(initials("Certum"), "C");
+        let text = qr_text(&pdf);
+        assert_eq!(text.len(), 72);
+        // Wersja 6 (41 modułów) z korekcją H mieści 84 znaki alfanumeryczne.
+        assert_eq!(qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::H).unwrap().width(), 41);
+        for (i, rect) in [[330.0, 40.0, 560.0, 105.0], [60.0, 500.0, 160.0, 600.0], [40.0, 700.0, 555.0, 760.0]].into_iter().enumerate() {
+            let mut o = opts(1, false);
+            let v = o.visible.as_mut().unwrap();
+            v.rect = rect;
+            v.stamp = Some(Stamp { label: "PODPISANO ELEKTRONICZNIE".into(), name: "Paweł Żółćtest".into(), date: "06.11.2026 12:00:00 +01:00".into() });
+            let signed = sign_with(&pdf, &o, &cert, &key, &[]).unwrap();
+            assert_eq!(&signed[..pdf.len()], &pdf[..]);
+            let s = inspect(&signed);
+            assert!(s.len() == 1 && s[0].intact && s[0].covers_whole);
+            let added = &signed[pdf.len()..];
+            assert!(find(added, b"/BaseFont /Times-Italic").is_some());
+            assert!(find(added, b"(P\\216) Tj").is_some(), "inicjały w kodzie");
+            assert!(find(added, b"DSUnknown").is_none());
+            if let Ok(dir) = std::env::var("PDFWB_TEST_OUT") {
+                std::fs::write(format!("{dir}/qr-{i}.pdf"), &signed).unwrap();
+                std::fs::write(format!("{dir}/qr.txt"), &text).unwrap();
             }
         }
     }
@@ -1610,6 +1805,7 @@ mod tests {
             paths,
             sign: SignOptions { visible: None, ..opts(1, false) },
             visible_lines: Some(vec!["Podpisany elektronicznie przez:".into(), "Test".into()]),
+            visible_stamp: None,
             placements: vec![None, Some(Placement { page: 99, rect: [50.0, 50.0, 250.0, 110.0] })],
             overwrite: false,
             signed_dir: None,
@@ -1654,7 +1850,7 @@ mod tests {
         };
         let dir = Some(signed.to_string_lossy().to_string());
         let run = |paths: Vec<String>, overwrite: bool| {
-            let o = BatchOptions { paths, sign: opts(1, false), visible_lines: None, placements: vec![], overwrite, signed_dir: dir.clone() };
+            let o = BatchOptions { paths, sign: opts(1, false), visible_lines: None, visible_stamp: None, placements: vec![], overwrite, signed_dir: dir.clone() };
             sign_files_with(&o, &cert, &key, &[], |_, _| {}).unwrap()
         };
 
@@ -1696,7 +1892,7 @@ mod tests {
         let path = dir.join("umowa-testowa.pdf");
         std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../samples/umowa-testowa.pdf"), &path).unwrap();
         let p = path.to_string_lossy().to_string();
-        let o = BatchOptions { paths: vec![p.clone()], sign: opts(1, false), visible_lines: None, placements: vec![], overwrite: true, signed_dir: None };
+        let o = BatchOptions { paths: vec![p.clone()], sign: opts(1, false), visible_lines: None, visible_stamp: None, placements: vec![], overwrite: true, signed_dir: None };
         let r = sign_files_with(&o, &cert, &key, &[], |_, _| {}).unwrap();
         assert_eq!(r[0].output.as_deref(), Some(p.as_str()), "{:?}", r[0].error);
         let s = inspect(&std::fs::read(&path).unwrap());

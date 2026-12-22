@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { t } from "../i18n";
-import { api, errorText, type BatchItem, type Placement, type SignatureInfo, type SigningCert, type TrustInfo } from "../lib/api";
+import { api, errorText, type BatchItem, type Placement, type SignatureInfo, type SigningCert, type Stamp, type TrustInfo } from "../lib/api";
 
 /** Data w formacie PDF: D:YYYYMMDDHHmmSS+HH'mm' (czas lokalny ze strefą). */
 export function pdfDate(d: Date): string {
@@ -49,9 +49,18 @@ export function visibleLines(cert: SigningCert, reason: string, now: Date): stri
   return lines;
 }
 
+/** Wizualizacja z kodem QR: nagłówek, imię i nazwisko oraz data w postaci 22.12.2026 23:14:22 +01:00. */
+export function visibleStamp(cert: SigningCert, now: Date): Stamp {
+  const [date, time, zone] = stampDate(now).split(" ");
+  const [y, m, d] = date.split("-");
+  return { label: t("sign.stampLabel"), name: cert.name, date: `${d}.${m}.${y} ${time} ${zone}` };
+}
+
 export interface SignChoice {
   cert: SigningCert;
   visible: boolean;
+  /** Wygląd widocznego podpisu: z kodem QR albo ramka z tekstem. */
+  style: "qr" | "classic";
   timestamp: boolean;
   ltv: boolean;
   reason: string;
@@ -73,6 +82,7 @@ export function SignDialog(props: { files?: string[]; onCancel(): void; onSubmit
   const [error, setError] = useState<string | null>(null);
   const [certId, setCertId] = useState<string | null>(null);
   const [visible, setVisible] = useState(() => stored("sign.visible", true));
+  const [qr, setQr] = useState(() => stored("sign.qr", true));
   const [timestamp, setTimestamp] = useState(() => stored("sign.timestamp", true));
   const [ltv, setLtv] = useState(() => stored("sign.ltv", true));
   const [reason, setReason] = useState("");
@@ -106,13 +116,14 @@ export function SignDialog(props: { files?: string[]; onCancel(): void; onSubmit
     try {
       localStorage.setItem("sign.cert", cert.id);
       localStorage.setItem("sign.visible", visible ? "1" : "0");
+      localStorage.setItem("sign.qr", qr ? "1" : "0");
       localStorage.setItem("sign.timestamp", timestamp ? "1" : "0");
       localStorage.setItem("sign.ltv", ltv ? "1" : "0");
       localStorage.setItem("sign.location", location);
     } catch {
       /* brak dostępu do localStorage */
     }
-    props.onSubmit({ cert, visible, timestamp, ltv: timestamp && ltv, reason: reason.trim(), location: location.trim() });
+    props.onSubmit({ cert, visible, style: qr ? "qr" : "classic", timestamp, ltv: timestamp && ltv, reason: reason.trim(), location: location.trim() });
   };
 
   const now = Date.now();
@@ -158,6 +169,9 @@ export function SignDialog(props: { files?: string[]; onCancel(): void; onSubmit
         </button>
         <label className="check">
           <input type="checkbox" checked={visible} onChange={(e) => setVisible(e.target.checked)} /> {batch ? t("sign.visibleBatch") : t("sign.visible")}
+        </label>
+        <label className="check" title={t("sign.qrHint")}>
+          <input type="checkbox" checked={visible && qr} disabled={!visible} onChange={(e) => setQr(e.target.checked)} /> {t("sign.qr")}
         </label>
         <label className="check">
           <input type="checkbox" checked={timestamp} onChange={(e) => setTimestamp(e.target.checked)} /> {t("sign.timestamp")}
@@ -321,6 +335,7 @@ export function BatchSign(props: {
           paths: props.files,
           sign: { certId: c.cert.id, signingTime: pdfDate(now), reason: c.reason || undefined, location: c.location || undefined, timestamp: c.timestamp, ltv: c.ltv },
           visibleLines: c.visible ? visibleLines(c.cert, c.reason, now) : null,
+          visibleStamp: c.visible && c.style === "qr" ? visibleStamp(c.cert, now) : undefined,
           placements,
           overwrite: ow,
         },

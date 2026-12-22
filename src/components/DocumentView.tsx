@@ -24,7 +24,7 @@ import { ChatPanel, type ChatPanelHandle } from "./ChatPanel";
 import { changesForChat, CompareView } from "./CompareView";
 import { HIGHLIGHT_COLORS, PdfViewer, type EditorMode, type PdfViewerHandle, type SelectionInfo } from "./PdfViewer";
 import { ColorMenu, type TextStyle } from "./ObjectLayer";
-import { LAST_PAGE, pdfDate, SignaturesDialog, SignDialog, signersSummary, UnlockDialog, visibleLines, type SignChoice } from "./Signing";
+import { LAST_PAGE, pdfDate, SignaturesDialog, SignDialog, signersSummary, UnlockDialog, visibleLines, visibleStamp, type SignChoice } from "./Signing";
 import { Thumbnails } from "./Thumbnails";
 
 export interface DocumentViewHandle {
@@ -476,7 +476,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, Props>(function Docum
         location: choice.location || undefined,
         timestamp: choice.timestamp,
         ltv: choice.ltv,
-        visible: place ? { page: place.page, rect: place.rect, lines } : undefined,
+        visible: place ? { page: place.page, rect: place.rect, lines, stamp: choice.style === "qr" ? visibleStamp(choice.cert, now) : undefined } : undefined,
       });
       const level = t("sign.level", { level: report.level === "B-LTA" ? "PAdES-LTA" : `PAdES-${report.level}` });
       const res = await api.saveDocument(signed, { path: target, parentHash: info.hash, backup: false });

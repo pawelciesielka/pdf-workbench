@@ -184,7 +184,14 @@ export interface SignOptions {
   timestamp: boolean;
   /** Dane do długoterminowej weryfikacji i znacznik czasu dokumentu (PAdES-LTA). */
   ltv: boolean;
-  visible?: { page: number; rect: [number, number, number, number]; lines: string[] };
+  visible?: { page: number; rect: [number, number, number, number]; lines: string[]; stamp?: Stamp };
+}
+
+/** Wizualizacja podpisu z kodem QR (skrót dokumentu, inicjały w środku). */
+export interface Stamp {
+  label: string;
+  name: string;
+  date: string;
 }
 
 export interface SignReport {
@@ -254,7 +261,7 @@ export const api = {
   simplySignForget: () => invoke<void>("simplysign_forget"),
   signPdf: (data: Uint8Array, o: SignOptions) => rawInvoke<ArrayBuffer>("sign_pdf", data, o).then((b) => unpackReport<SignReport>(b)),
   signatureTrust: (data: Uint8Array) => rawInvoke<TrustInfo[]>("signature_trust", data, null),
-  signFiles: (options: { paths: string[]; sign: SignOptions; visibleLines: string[] | null; placements: (Placement | null)[]; overwrite: boolean }, onProgress: (index: number, item: BatchItem) => void) => {
+  signFiles: (options: { paths: string[]; sign: SignOptions; visibleLines: string[] | null; visibleStamp?: Stamp; placements: (Placement | null)[]; overwrite: boolean }, onProgress: (index: number, item: BatchItem) => void) => {
     const channel = new Channel<{ index: number; item: BatchItem }>();
     channel.onmessage = (m) => onProgress(m.index, m.item);
     return invoke<BatchItem[]>("sign_files", { options, onProgress: channel });
